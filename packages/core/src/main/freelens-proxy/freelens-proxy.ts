@@ -234,6 +234,19 @@ export class FreelensProxy {
           return;
         }
 
+        if (cluster.autoRefreshPaused.get()) {
+          this.dependencies.logger.warn(
+            `[FREELENS-PROXY]: rejected an upgrade of cluster ${cluster.id} whose authentication is paused`,
+            { url: req.url },
+          );
+          this.rejectUpgrade(
+            socket,
+            new Error(`Cluster ${cluster.id} authentication is paused: reconnect to try again`),
+          );
+
+          return;
+        }
+
         return this.dependencies.kubeApiUpgradeRequest({ req, socket, head, cluster });
       })().catch((error) => {
         this.dependencies.logger.error("[FREELENS-PROXY]: failed to handle proxy upgrade", error);
@@ -496,6 +509,21 @@ export class FreelensProxy {
           metadata: {},
           status: "Failure",
           message: `Cluster ${cluster.id} is not connected`,
+          reason: "ServiceUnavailable",
+          code: 503,
+        });
+      }
+
+      // Automatic attempts to reach the cluster are paused after repeated
+      // authentication failures. A request that still arrives would run the
+      // credential plugin again, so it fails instead until the user reconnects.
+      if (cluster.autoRefreshPaused.get()) {
+        return this.respondWithError(res, 503, {
+          kind: "Status",
+          apiVersion: "v1",
+          metadata: {},
+          status: "Failure",
+          message: `Cluster ${cluster.id} authentication is paused: reconnect to try again`,
           reason: "ServiceUnavailable",
           code: 503,
         });

@@ -59,6 +59,12 @@ export class Cluster {
   readonly disconnected = observable.box(true);
 
   /**
+   * Automatic attempts to reach the cluster are paused after repeated
+   * authentication failures, until the user reconnects.
+   */
+  readonly autoRefreshPaused = observable.box(false);
+
+  /**
    * Does user have admin like access
    */
   readonly isAdmin = observable.box(false);
@@ -203,6 +209,7 @@ export class Cluster {
       resourcesToShow: this.resourcesToShow.toJSON(),
       knownResources: toJS(this.knownResources),
       isGlobalWatchEnabled: this.isGlobalWatchEnabled.get(),
+      autoRefreshPaused: this.autoRefreshPaused.get(),
     };
   }
 
@@ -220,6 +227,7 @@ export class Cluster {
       this.isGlobalWatchEnabled.set(state.isGlobalWatchEnabled);
       this.online.set(state.online);
       this.ready.set(state.ready);
+      this.autoRefreshPaused.set(state.autoRefreshPaused);
     });
   }
 

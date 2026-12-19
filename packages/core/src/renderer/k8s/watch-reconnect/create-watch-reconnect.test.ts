@@ -177,6 +177,53 @@ describe("createWatchReconnect", () => {
     expect(released).not.toHaveBeenCalled();
   });
 
+  describe("when automatic probes are paused", () => {
+    let paused: boolean;
+    let pausedCoordinator: WatchReconnectCoordinator;
+
+    beforeEach(() => {
+      paused = false;
+      pausedCoordinator = createWatchReconnect({ probe, random: () => 1, isPaused: () => paused });
+    });
+
+    it("does not probe while paused, and probes when woken after the pause is lifted", async () => {
+      paused = true;
+      pausedCoordinator.schedule(vi.fn(), 1);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(probe).not.toHaveBeenCalled();
+
+      pausedCoordinator.wake();
+      expect(probe).not.toHaveBeenCalled();
+
+      paused = false;
+      pausedCoordinator.wake();
+      expect(probe).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not release the waiting watches on a probe that answered after the pause was set", async () => {
+      const reconnect = vi.fn();
+
+      pausedCoordinator.schedule(reconnect, 1);
+      await vi.advanceTimersByTimeAsync(2_000);
+      paused = true;
+
+      await answer(true);
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(reconnect).not.toHaveBeenCalled();
+      expect(probe).toHaveBeenCalledTimes(1);
+
+      paused = false;
+      pausedCoordinator.wake();
+      await answer(true);
+      await vi.advanceTimersByTimeAsync(releaseSpread);
+
+      expect(probe).toHaveBeenCalledTimes(2);
+      expect(reconnect).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it("probes for a watch that started waiting while an outdated probe was out", async () => {
     const reconnect = vi.fn();
 

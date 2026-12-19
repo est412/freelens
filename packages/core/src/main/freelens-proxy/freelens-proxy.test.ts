@@ -465,6 +465,7 @@ describe("Freelens proxy kube api requests", () => {
   let agent: Agent;
   let logError: Mock;
   let clusterDisconnected: boolean;
+  let clusterAutoRefreshPaused: boolean;
   const sessions: http2.ClientHttp2Session[] = [];
 
   const apiPrefix = "/some-api-prefix";
@@ -559,6 +560,7 @@ describe("Freelens proxy kube api requests", () => {
     agent = createFreelensK8sProxyAgent(testCertificate.cert);
     logError = vi.fn();
     clusterDisconnected = false;
+    clusterAutoRefreshPaused = false;
 
     overrideEnvironment(di);
     // As the real lookup does: the `/<clusterId>/…` path of kubectl and helm is
@@ -570,7 +572,11 @@ describe("Freelens proxy kube api requests", () => {
       }
 
       if (req.url?.startsWith("/api-kube")) {
-        return { id: "some-cluster-id", disconnected: { get: () => clusterDisconnected } } as unknown as Cluster;
+        return {
+          id: "some-cluster-id",
+          disconnected: { get: () => clusterDisconnected },
+          autoRefreshPaused: { get: () => clusterAutoRefreshPaused },
+        } as unknown as Cluster;
       }
 
       return undefined;
@@ -704,6 +710,21 @@ describe("Freelens proxy kube api requests", () => {
 
     expect(response.statusCode).toBe(503);
     expect(JSON.parse(response.body)).toMatchObject({ kind: "Status", reason: "ServiceUnavailable", code: 503 });
+    expect(targetReceived).toEqual([]);
+  });
+
+  it("answers 503 for a cluster whose authentication is paused, without reaching the cluster", async () => {
+    clusterAutoRefreshPaused = true;
+
+    const response = await getHttp1(port, "/api-kube/api/v1/pods");
+
+    expect(response.statusCode).toBe(503);
+    expect(JSON.parse(response.body)).toMatchObject({
+      kind: "Status",
+      reason: "ServiceUnavailable",
+      code: 503,
+      message: "Cluster some-cluster-id authentication is paused: reconnect to try again",
+    });
     expect(targetReceived).toEqual([]);
   });
 
@@ -1017,7 +1038,11 @@ describe("Freelens proxy redirects of the kube api", () => {
   let agent: Agent;
   const sessions: http2.ClientHttp2Session[] = [];
   const apiPrefix = "/some-api-prefix";
-  const cluster = { id: "some-cluster-id", disconnected: { get: () => false } } as unknown as Cluster;
+  const cluster = {
+    id: "some-cluster-id",
+    disconnected: { get: () => false },
+    autoRefreshPaused: { get: () => false },
+  } as unknown as Cluster;
   const rendererHost = () => `some-cluster-id.renderer.freelens.app:${port}`;
 
   const headersOfHttp1 = (path: string, headers: http.OutgoingHttpHeaders) =>
@@ -1179,7 +1204,12 @@ describe("Freelens proxy kube api requests to a refused target", () => {
     overrideEnvironment(di);
     di.override(
       getClusterForRequestInjectable,
-      () => () => ({ id: "some-cluster-id", disconnected: { get: () => false } }) as unknown as Cluster,
+      () => () =>
+        ({
+          id: "some-cluster-id",
+          disconnected: { get: () => false },
+          autoRefreshPaused: { get: () => false },
+        }) as unknown as Cluster,
     );
     di.override(shellApiRequestInjectable, () => vi.fn());
     di.override(kubeApiUpgradeRequestInjectable, () => vi.fn());
@@ -1252,7 +1282,12 @@ describe("Freelens proxy kube api requests whose cluster proxy cannot start", ()
     overrideEnvironment(di);
     di.override(
       getClusterForRequestInjectable,
-      () => () => ({ id: "some-cluster-id", disconnected: { get: () => false } }) as unknown as Cluster,
+      () => () =>
+        ({
+          id: "some-cluster-id",
+          disconnected: { get: () => false },
+          autoRefreshPaused: { get: () => false },
+        }) as unknown as Cluster,
     );
     di.override(shellApiRequestInjectable, () => vi.fn());
     di.override(kubeApiUpgradeRequestInjectable, () => vi.fn());
@@ -1311,6 +1346,7 @@ describe("Freelens proxy kube api requests whose cluster proxy cannot start", ()
 describe("Freelens proxy upgrade requests", () => {
   let di: DiContainer;
   let cluster: Cluster | undefined;
+  let clusterAutoRefreshPaused: boolean;
   let shellApiRequest: Mock;
   let kubeApiUpgradeRequest: Mock;
   let socket: { destroy: Mock; end: Mock; destroyed: boolean; writable: boolean; bytesWritten: number };
@@ -1333,7 +1369,12 @@ describe("Freelens proxy upgrade requests", () => {
     overrideEnvironment(di);
 
     proxyToken = di.inject(freelensProxyTokenInjectable).value;
-    cluster = { id: "some-cluster-id", disconnected: { get: () => false } } as unknown as Cluster;
+    clusterAutoRefreshPaused = false;
+    cluster = {
+      id: "some-cluster-id",
+      disconnected: { get: () => false },
+      autoRefreshPaused: { get: () => clusterAutoRefreshPaused },
+    } as unknown as Cluster;
     shellApiRequest = vi.fn();
     kubeApiUpgradeRequest = vi.fn();
     socket = { destroy: vi.fn(), end: vi.fn(), destroyed: false, writable: true, bytesWritten: 0 };
@@ -1358,6 +1399,22 @@ describe("Freelens proxy upgrade requests", () => {
       expect(kubeApiUpgradeRequest).toHaveBeenCalledWith(expect.objectContaining({ cluster }));
       expect(shellApiRequest).not.toHaveBeenCalled();
       expect(socket.destroy).not.toHaveBeenCalled();
+    });
+
+    it("answers 503 for a cluster whose authentication is paused, without reaching the cluster", async () => {
+      clusterAutoRefreshPaused = true;
+
+      upgrade("/api-kube/api/v1/namespaces/default/pods/some-pod/exec");
+
+      await vi.waitFor(() => expect(socket.end).toHaveBeenCalledTimes(1));
+
+      const [response] = socket.end.mock.calls[0] as [string];
+
+      expect(response).toMatch(/^HTTP\/1\.1 503 Service Unavailable\r\n/);
+      expect(response).toMatch(
+        /\r\n\r\nCluster some-cluster-id authentication is paused: reconnect to try again\n$/,
+      );
+      expect(kubeApiUpgradeRequest).not.toHaveBeenCalled();
     });
 
     it("answers 503 with the reason and closes the socket when the cluster proxy cannot start", async () => {

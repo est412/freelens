@@ -11,6 +11,7 @@ import writeJsonSyncInjectable from "../../common/fs/write-json-sync.injectable"
 import normalizedPlatformInjectable from "../../common/vars/normalized-platform.injectable";
 import addClusterInjectable from "../../features/cluster/storage/common/add.injectable";
 import clusterVersionDetectorInjectable from "../cluster-detectors/cluster-version-detector.injectable";
+import detectClusterMetadataInjectable from "../cluster-detectors/detect-cluster-metadata.injectable";
 import { getDiForUnitTesting } from "../getDiForUnitTesting";
 import kubeconfigManagerInjectable from "../kubeconfig-manager/kubeconfig-manager.injectable";
 import kubectlBinaryNameInjectable from "../kubectl/binary-name.injectable";
@@ -18,11 +19,15 @@ import { Kubectl } from "../kubectl/kubectl";
 import kubectlDownloadingNormalizedArchInjectable from "../kubectl/normalized-arch.injectable";
 import broadcastConnectionUpdateInjectable from "./broadcast-connection-update.injectable";
 import clusterConnectionInjectable from "./cluster-connection.injectable";
+import createAuthorizationApiInjectable from "./create-authorization-api.injectable";
 import createCanIInjectable from "./create-can-i.injectable";
+import createCoreApiInjectable from "./create-core-api.injectable";
 import createRequestNamespaceListPermissionsInjectable from "./create-request-namespace-list-permissions.injectable";
 import freelensK8sProxyManagerInjectable from "./freelens-k8s-proxy-manager.injectable";
 import createListNamespacesInjectable from "./list-namespaces.injectable";
+import loadProxyKubeconfigInjectable from "./load-proxy-kubeconfig.injectable";
 import prometheusHandlerInjectable from "./prometheus-handler/prometheus-handler.injectable";
+import requestApiResourcesInjectable from "./request-api-resources.injectable";
 
 import type { Mock } from "vitest";
 
@@ -60,6 +65,8 @@ describe("ClusterConnection auth failure backoff", () => {
   let clusterConnection: ClusterConnection;
   let detectMock: Mock;
   let broadcastMock: Mock;
+  let canIMock: Mock;
+  let detectMetadataMock: Mock;
   let proxyManagerMock: FreelensK8sProxyManager;
 
   const setup = ({ execPlugin = false } = {}) => {
@@ -77,9 +84,17 @@ describe("ClusterConnection auth failure backoff", () => {
     broadcastMock = vi.fn();
     di.override(broadcastConnectionUpdateInjectable, () => broadcastMock);
 
-    di.override(createCanIInjectable, () => () => () => Promise.resolve(true));
+    canIMock = vi.fn(() => Promise.resolve(true));
+    di.override(createCanIInjectable, () => () => canIMock);
     di.override(createRequestNamespaceListPermissionsInjectable, () => () => async () => () => true);
     di.override(createListNamespacesInjectable, () => () => () => Promise.resolve(["default"]));
+    di.override(loadProxyKubeconfigInjectable, () => async () => ({}) as never);
+    di.override(createAuthorizationApiInjectable, () => () => ({}) as never);
+    di.override(createCoreApiInjectable, () => () => ({}) as never);
+    di.override(requestApiResourcesInjectable, () => async () => ({ callWasSuccessful: true, response: [] }));
+
+    detectMetadataMock = vi.fn(async () => ({}));
+    di.override(detectClusterMetadataInjectable, () => detectMetadataMock);
     di.override(prometheusHandlerInjectable, () => ({
       getPrometheusDetails: vi.fn(),
       setupPrometheus: vi.fn(),
@@ -168,6 +183,12 @@ describe("ClusterConnection auth failure backoff", () => {
 
         await vi.advanceTimersByTimeAsync(30_000);
         detectMock.mockClear();
+        canIMock.mockClear();
+        detectMetadataMock.mockClear();
+      });
+
+      it("should not mark the automatic refresh as paused yet", () => {
+        expect(cluster.autoRefreshPaused.get()).toBe(false);
       });
 
       it("should not attempt refresh during the 1-minute backoff period", async () => {
@@ -191,6 +212,19 @@ describe("ClusterConnection auth failure backoff", () => {
         expect(broadcastMock).toHaveBeenCalledWith(
           expect.objectContaining({ level: "error", message: "Invalid credentials" }),
         );
+      });
+
+      it("does not attempt a refresh on a network event during the backoff", async () => {
+        await clusterConnection.refreshAutomatically();
+
+        expect(detectMock).not.toHaveBeenCalled();
+      });
+
+      it("does not refresh accessibility and metadata during the backoff", async () => {
+        await clusterConnection.refreshAccessibilityAndMetadata();
+
+        expect(canIMock).not.toHaveBeenCalled();
+        expect(detectMetadataMock).not.toHaveBeenCalled();
       });
     });
 
@@ -282,6 +316,36 @@ describe("ClusterConnection auth failure backoff", () => {
             message: "Authentication failed 3 times, automatic reconnection paused: reconnect to try again",
           }),
         );
+      });
+
+      it("marks the cluster as paused, so that the renderer and the proxy know", () => {
+        expect(cluster.autoRefreshPaused.get()).toBe(true);
+      });
+
+      it("does not attempt a refresh on a network event while paused", async () => {
+        detectMock.mockClear();
+
+        await clusterConnection.refreshAutomatically();
+
+        expect(detectMock).not.toHaveBeenCalled();
+      });
+
+      it("does not refresh accessibility and metadata while paused", async () => {
+        canIMock.mockClear();
+        detectMetadataMock.mockClear();
+
+        await clusterConnection.refreshAccessibilityAndMetadata();
+
+        expect(canIMock).not.toHaveBeenCalled();
+        expect(detectMetadataMock).not.toHaveBeenCalled();
+      });
+
+      it("clears the pause on reconnect", async () => {
+        detectMock.mockResolvedValue({ value: "v1.28.0", accuracy: 100 });
+
+        await clusterConnection.reconnect();
+
+        expect(cluster.autoRefreshPaused.get()).toBe(false);
       });
     });
 

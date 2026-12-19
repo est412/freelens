@@ -12,6 +12,12 @@ export interface WatchReconnectDependencies {
    * Resolves to true when the cluster answers. A rejection counts as no answer.
    */
   probe(): Promise<boolean>;
+  /**
+   * Whether automatic probes are paused, such as after repeated authentication
+   * failures. A paused coordinator does not probe, and resumes when `wake` is
+   * called after the pause is lifted.
+   */
+  isPaused?: () => boolean;
   random?: () => number;
 }
 
@@ -53,6 +59,7 @@ interface Waiting {
 
 export const createWatchReconnect = ({
   probe,
+  isPaused = () => false,
   random = Math.random,
 }: WatchReconnectDependencies): WatchReconnectCoordinator => {
   // Up to a quarter is taken off each wait, so that the watches and the frames
@@ -98,7 +105,7 @@ export const createWatchReconnect = ({
   const runProbe = () => {
     probeTimer = undefined;
 
-    if (waiting.size === 0) {
+    if (waiting.size === 0 || isPaused()) {
       return;
     }
 
@@ -109,6 +116,11 @@ export const createWatchReconnect = ({
       .catch(() => false)
       .then((answered) => {
         probing = false;
+
+        if (isPaused()) {
+          // Paused while the probe was out: wait for wake() after it is lifted.
+          return;
+        }
 
         if (sentIn === generation) {
           if (answered) {
@@ -128,7 +140,7 @@ export const createWatchReconnect = ({
   };
 
   const scheduleProbe = () => {
-    if (probing || probeTimer || waiting.size === 0) {
+    if (probing || probeTimer || waiting.size === 0 || isPaused()) {
       return;
     }
 
@@ -161,7 +173,7 @@ export const createWatchReconnect = ({
     connected: release,
 
     wake: () => {
-      if (probing || waiting.size === 0) {
+      if (probing || waiting.size === 0 || isPaused()) {
         return;
       }
 

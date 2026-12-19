@@ -216,4 +216,9 @@ export interface ClusterState {
   resourcesToShow: string[];
   knownResources: KubeApiResource[];
   isGlobalWatchEnabled: boolean;
+  /**
+   * Whether automatic attempts to reach the cluster are paused after repeated
+   * authentication failures, until the user reconnects.
+   */
+  autoRefreshPaused: boolean;
 }

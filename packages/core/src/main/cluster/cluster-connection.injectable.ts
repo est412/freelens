@@ -170,6 +170,13 @@ class ClusterConnection {
       this.dependencies.logger.warn(
         `[CLUSTER]: authentication failed ${this.consecutiveAuthFailures} times for "${this.cluster.contextName.get()}", pausing automatic refresh until reconnect`,
       );
+
+      if (!this.cluster.autoRefreshPaused.get()) {
+        runInAction(() => {
+          this.cluster.autoRefreshPaused.set(true);
+        });
+      }
+
       this.dependencies.broadcastConnectionUpdate({
         level: "error",
         message: `Authentication failed ${this.consecutiveAuthFailures} times, automatic reconnection paused: reconnect to try again`,
@@ -196,6 +203,12 @@ class ClusterConnection {
   private resetAuthFailureTracking(): void {
     this.consecutiveAuthFailures = 0;
     this.nextRefreshAllowedAt = 0;
+
+    if (this.cluster.autoRefreshPaused.get()) {
+      runInAction(() => {
+        this.cluster.autoRefreshPaused.set(false);
+      });
+    }
   }
 
   /**
@@ -241,13 +254,11 @@ class ClusterConnection {
   private bindEvents() {
     this.dependencies.logger.info(`[CLUSTER]: bind events`, this.cluster.getMeta());
     const refreshTimer = setInterval(() => {
-      if (!this.cluster.disconnected.get() && this.shouldAttemptAutoRefresh()) {
-        this.refresh();
-      }
+      void this.refreshAutomatically();
     }, 30_000); // every 30s
     const refreshMetadataTimer = setInterval(() => {
       if (this.cluster.available.get()) {
-        this.refreshAccessibilityAndMetadata();
+        void this.refreshAccessibilityAndMetadata();
       }
     }, 900000); // every 15 minutes
 
@@ -409,6 +420,20 @@ class ClusterConnection {
     });
   }
 
+  /**
+   * An automatic attempt to reach the cluster: the 30s refresh timer and the
+   * network events of the cluster manager. Every automatic path checks the
+   * authentication failure tracking here, so that none of them can keep
+   * running the credential plugin while the automatic attempts are paused.
+   */
+  async refreshAutomatically() {
+    if (this.cluster.disconnected.get() || !this.shouldAttemptAutoRefresh()) {
+      return;
+    }
+
+    await this.refresh();
+  }
+
   async refresh() {
     this.dependencies.logger.info(`[CLUSTER]: refresh`, this.cluster.getMeta());
     await this.refreshConnectionStatus();
@@ -418,7 +443,9 @@ class ClusterConnection {
     // The access reviews go through the proxy, which answers 503 once the
     // cluster is disconnected. The renderer asks for a refresh when its CRD
     // list changes, which happens as the watches end on a disconnect.
-    if (this.cluster.disconnected.get()) {
+    // Like the status check, these requests are automatic and go through the
+    // credential plugin, so they share its failure tracking.
+    if (this.cluster.disconnected.get() || !this.shouldAttemptAutoRefresh()) {
       return;
     }
 

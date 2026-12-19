@@ -224,7 +224,7 @@ export class ClusterManager {
           cluster.online.set(false);
           cluster.accessible.set(false);
 
-          await this.dependencies.getClusterConnection(cluster).refreshConnectionStatus();
+          await this.dependencies.getClusterConnection(cluster).refreshAutomatically();
         }),
     );
   };
@@ -236,7 +236,7 @@ export class ClusterManager {
       this.dependencies.clusters
         .get()
         .filter((cluster) => !cluster.disconnected.get())
-        .map((cluster) => this.dependencies.getClusterConnection(cluster).refreshConnectionStatus()),
+        .map((cluster) => this.dependencies.getClusterConnection(cluster).refreshAutomatically()),
     );
   };
 }

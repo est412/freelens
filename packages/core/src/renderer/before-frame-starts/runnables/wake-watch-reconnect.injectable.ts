@@ -36,6 +36,17 @@ const wakeWatchReconnectInjectable = getInjectable({
             }
           },
         );
+
+        // The user reconnecting lifts the pause on automatic attempts, which
+        // the probe waited out.
+        reaction(
+          () => hostedCluster.autoRefreshPaused.get(),
+          (paused) => {
+            if (!paused) {
+              watchReconnect.wake();
+            }
+          },
+        );
       }
     },
   }),
