@@ -86,43 +86,13 @@ jobs:
     needs:
       - make-draft-release
 
-    # A fork has no signing environment and no signing secrets, so it builds
-    # only the Windows x64 portable app, which needs neither.
-    if: github.repository_owner == 'freelensapp' || (matrix.os == 'windows' && matrix.arch == 'x64')
-
-    # Renovate bumps the macOS and Windows runners with a
-    # "datasource=github-runners" hint (see .renovaterc.json). Ubuntu has none:
-    # it stays on the oldest image for binary compatibility with older
-    # distributions.
+    # A fork has no signing environment and no signing secrets, so this copy of
+    # the workflow builds only the Windows x64 portable app, which needs
+    # neither. The other platforms (and their signing) are built upstream.
     strategy:
       fail-fast: false
       matrix:
         include:
-          - runs-on: ubuntu-24.04
-            os: linux
-            arch: x64
-            concurrency: linux-x64
-
-          - runs-on: ubuntu-24.04-arm
-            os: linux
-            arch: arm64
-            concurrency: linux-arm64
-
-          - runs-on: macos-26 # datasource=github-runners
-            os: macos
-            arch: arm64
-            concurrency: macos-arm64
-
-          - runs-on: macos-26-intel # datasource=github-runners
-            os: macos
-            arch: x64
-            concurrency: macos-x64
-
-          - runs-on: windows-11-arm # datasource=github-runners
-            os: windows
-            arch: arm64
-            concurrency: windows-arm64
-
           - runs-on: windows-2025 # datasource=github-runners
             os: windows
             arch: x64
