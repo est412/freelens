@@ -14,10 +14,6 @@ jobs:
   make-draft-release:
     name: make draft release
 
-    # Never on a fork: it has none of the signing and publishing secrets. Every
-    # other job needs this one, so they are all skipped with it.
-    if: github.repository_owner == 'freelensapp'
-
     permissions: write-all
 
     runs-on: ubuntu-26.04-arm
@@ -59,9 +55,13 @@ jobs:
         run: |
           set -eo pipefail
           # The newest one, should an older discussion have the same title.
-          gh discussion list --category roadmap --state all --sort created --limit 100 \
+          # A fork has no Roadmap discussion category (or no discussions at
+          # all), so a failure here means "no notes", not a broken release.
+          if ! gh discussion list --category roadmap --state all --sort created --limit 100 \
             --json title,url,body \
-            --jq 'first(.discussions[] | select(.title == env.GITHUB_REF_NAME)) // {}' > "$RUNNER_TEMP/discussion.json"
+            --jq 'first(.discussions[] | select(.title == env.GITHUB_REF_NAME)) // {}' > "$RUNNER_TEMP/discussion.json"; then
+            echo '{}' > "$RUNNER_TEMP/discussion.json"
+          fi
           url=$(yq -pj -oy '.url // ""' "$RUNNER_TEMP/discussion.json")
           if [[ -z "$url" ]]; then
             echo "::notice::No Roadmap discussion titled ${GITHUB_REF_NAME}: the release stays a draft with the generated notes"
@@ -85,6 +85,10 @@ jobs:
 
     needs:
       - make-draft-release
+
+    # A fork has no signing environment and no signing secrets, so it builds
+    # only the Windows x64 portable app, which needs neither.
+    if: github.repository_owner == 'freelensapp' || (matrix.os == 'windows' && matrix.arch == 'x64')
 
     # Renovate bumps the macOS and Windows runners with a
     # "datasource=github-runners" hint (see .renovaterc.json). Ubuntu has none:
@@ -125,7 +129,9 @@ jobs:
             concurrency: windows-x64
 
     runs-on: ${{ matrix.runs-on }}
-    environment: signing
+    # The upstream workflow uses the "signing" environment for its signing
+    # secrets. A fork has neither the environment nor the secrets, and the
+    # signing steps below are skipped there, so the environment is not used.
 
     concurrency:
       group: ${{ github.workflow }}-${{ github.ref_name }}-${{ matrix.concurrency }}
@@ -631,7 +637,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Azure Trusted Signing unpacked binaries (Windows)
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && github.repository_owner == 'freelensapp'
         uses: azure/artifact-signing-action@v2
         with:
           azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
@@ -701,7 +707,7 @@ jobs:
           key: ${{ steps.electron-builder-cache-restore.outputs.cache-primary-key }}
 
       - name: Azure Trusted Signing (Windows)
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && github.repository_owner == 'freelensapp'
         uses: azure/artifact-signing-action@v2
         with:
           azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
@@ -954,6 +960,10 @@ jobs:
 
   staple-pkg:
     name: staple PKG
+
+    # Only the upstream build produces notarized PKGs to staple; a fork builds
+    # no macOS app at all.
+    if: github.repository_owner == 'freelensapp'
 
     # Attaches the notarization ticket to the PKGs that build-app notarized.
     # stapler fetches the ticket from Apple's CloudKit, and from the GitHub
