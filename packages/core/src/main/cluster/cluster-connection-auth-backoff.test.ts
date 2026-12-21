@@ -226,6 +226,28 @@ describe("ClusterConnection auth failure backoff", () => {
         expect(canIMock).not.toHaveBeenCalled();
         expect(detectMetadataMock).not.toHaveBeenCalled();
       });
+
+      it("marks the cluster as waiting for the backoff, so that the proxy refuses requests", () => {
+        expect(cluster.authBackoff.get()).toBe(true);
+      });
+
+      it("drops the requests already queued in the cluster proxy", () => {
+        expect(proxyManagerMock.stop).toHaveBeenCalledTimes(1);
+      });
+
+      it("lets the proxy take requests while the attempt after the backoff runs", async () => {
+        let backoffDuringAttempt: boolean | undefined;
+
+        detectMock.mockImplementation(async () => {
+          backoffDuringAttempt = cluster.authBackoff.get();
+
+          throw createRequestError({ statusCode: 401 });
+        });
+
+        await vi.advanceTimersByTimeAsync(60_000);
+
+        expect(backoffDuringAttempt).toBe(false);
+      });
     });
 
     describe("when auth fails with credential fetch failure", () => {
@@ -322,6 +344,22 @@ describe("ClusterConnection auth failure backoff", () => {
         expect(cluster.autoRefreshPaused.get()).toBe(true);
       });
 
+      it("keeps the backoff marker set while paused, so that the proxy refuses requests", () => {
+        expect(cluster.authBackoff.get()).toBe(true);
+      });
+
+      it("drops the requests already queued in the cluster proxy on every failure", () => {
+        expect(proxyManagerMock.stop).toHaveBeenCalledTimes(3);
+      });
+
+      it("does not run a credential plugin on an activation while paused", async () => {
+        detectMock.mockClear();
+
+        await clusterConnection.activate(true);
+
+        expect(detectMock).not.toHaveBeenCalled();
+      });
+
       it("does not attempt a refresh on a network event while paused", async () => {
         detectMock.mockClear();
 
@@ -346,6 +384,7 @@ describe("ClusterConnection auth failure backoff", () => {
         await clusterConnection.reconnect();
 
         expect(cluster.autoRefreshPaused.get()).toBe(false);
+        expect(cluster.authBackoff.get()).toBe(false);
       });
     });
 
@@ -395,6 +434,10 @@ describe("ClusterConnection auth failure backoff", () => {
         await vi.advanceTimersByTimeAsync(60_000);
 
         detectMock.mockClear();
+      });
+
+      it("clears the backoff marker after the successful attempt", () => {
+        expect(cluster.authBackoff.get()).toBe(false);
       });
 
       it("should reset failure counter and resume normal 30s refresh", async () => {
@@ -554,6 +597,8 @@ describe("ClusterConnection auth failure backoff", () => {
 
       // Disconnect resets tracking
       clusterConnection.disconnect();
+
+      expect(cluster.authBackoff.get()).toBe(false);
 
       // Re-activate
       detectMock.mockResolvedValue({ value: "v1.28.0", accuracy: 100 });

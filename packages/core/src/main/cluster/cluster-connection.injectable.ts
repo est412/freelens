@@ -166,6 +166,14 @@ class ClusterConnection {
 
     this.nextRefreshAllowedAt = Date.now() + backoffMs;
 
+    if (!this.cluster.authBackoff.get()) {
+      runInAction(() => {
+        this.cluster.authBackoff.set(true);
+      });
+    }
+
+    this.dropQueuedRequests();
+
     if (this.consecutiveAuthFailures >= maxAutoAuthRetries) {
       this.dependencies.logger.warn(
         `[CLUSTER]: authentication failed ${this.consecutiveAuthFailures} times for "${this.cluster.contextName.get()}", pausing automatic refresh until reconnect`,
@@ -188,6 +196,25 @@ class ClusterConnection {
     }
   }
 
+  /**
+   * The cluster proxy (kubectl proxy) serialises requests behind the exec
+   * credential plugin: a request it has already accepted waits for the plugin
+   * and runs it again once the previous run ended. Stopping the proxy process
+   * drops that queue, so a failure that was just observed is not followed by
+   * the queued requests each running the plugin, one after another, for as
+   * long as the plugin takes to time out. The next attempt starts a new proxy.
+   */
+  private dropQueuedRequests(): void {
+    try {
+      this.dependencies.freelensK8sProxyManager?.stop();
+    } catch (error) {
+      this.dependencies.logger.warn(
+        `[CLUSTER]: failed to stop the cluster proxy of "${this.cluster.contextName.get()}" after an authentication failure`,
+        error,
+      );
+    }
+  }
+
   private onAuthSuccess(): void {
     if (this.consecutiveAuthFailures > 0) {
       this.dependencies.logger.info(
@@ -204,9 +231,10 @@ class ClusterConnection {
     this.consecutiveAuthFailures = 0;
     this.nextRefreshAllowedAt = 0;
 
-    if (this.cluster.autoRefreshPaused.get()) {
+    if (this.cluster.autoRefreshPaused.get() || this.cluster.authBackoff.get()) {
       runInAction(() => {
         this.cluster.autoRefreshPaused.set(false);
+        this.cluster.authBackoff.set(false);
       });
     }
   }
@@ -567,7 +595,26 @@ class ClusterConnection {
       return;
     }
 
+    // An activation of an already paused cluster must not run the credential
+    // plugin again: only the user reconnecting lifts the pause.
+    if (this.cluster.autoRefreshPaused.get()) {
+      this.dependencies.logger.debug(
+        `[CLUSTER]: skipping refresh, automatic attempts are paused`,
+        this.cluster.getMeta(),
+      );
+
+      return;
+    }
+
     this.isRefreshing = true;
+
+    // This is the attempt the backoff allowed: the proxy takes requests again
+    // until the outcome of the check is known.
+    if (this.cluster.authBackoff.get()) {
+      runInAction(() => {
+        this.cluster.authBackoff.set(false);
+      });
+    }
 
     try {
       const connectionStatus = await this.getConnectionStatus();

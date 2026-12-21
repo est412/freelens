@@ -79,6 +79,16 @@ export function isLongRunningRequest(reqUrl: string) {
 }
 
 /**
+ * What a request gets while the cluster's authentication failed: the
+ * automatic attempts are either waiting for their backoff, or paused until
+ * the user reconnects.
+ */
+const authenticationFailureMessage = (cluster: Cluster) =>
+  cluster.autoRefreshPaused.get()
+    ? `Cluster ${cluster.id} authentication is paused: reconnect to try again`
+    : `Cluster ${cluster.id} authentication failed: the next attempt is automatic`;
+
+/**
  * API responses are not meant to be reused, so the client is told not to
  * store them. The Kubernetes API server answers with `no-cache, private`,
  * which is weaker, so the proxy replaces it.
@@ -234,15 +244,12 @@ export class FreelensProxy {
           return;
         }
 
-        if (cluster.autoRefreshPaused.get()) {
+        if (cluster.autoRefreshPaused.get() || cluster.authBackoff.get()) {
           this.dependencies.logger.warn(
-            `[FREELENS-PROXY]: rejected an upgrade of cluster ${cluster.id} whose authentication is paused`,
+            `[FREELENS-PROXY]: rejected an upgrade of cluster ${cluster.id} whose authentication failed`,
             { url: req.url },
           );
-          this.rejectUpgrade(
-            socket,
-            new Error(`Cluster ${cluster.id} authentication is paused: reconnect to try again`),
-          );
+          this.rejectUpgrade(socket, new Error(authenticationFailureMessage(cluster)));
 
           return;
         }
@@ -514,16 +521,17 @@ export class FreelensProxy {
         });
       }
 
-      // Automatic attempts to reach the cluster are paused after repeated
-      // authentication failures. A request that still arrives would run the
-      // credential plugin again, so it fails instead until the user reconnects.
-      if (cluster.autoRefreshPaused.get()) {
+      // After an authentication failure the automatic attempts wait for their
+      // backoff, and pause after repeated ones. A request that still arrives
+      // would run the credential plugin again, so it fails instead until the
+      // next attempt, or until the user reconnects once the attempts are paused.
+      if (cluster.autoRefreshPaused.get() || cluster.authBackoff.get()) {
         return this.respondWithError(res, 503, {
           kind: "Status",
           apiVersion: "v1",
           metadata: {},
           status: "Failure",
-          message: `Cluster ${cluster.id} authentication is paused: reconnect to try again`,
+          message: authenticationFailureMessage(cluster),
           reason: "ServiceUnavailable",
           code: 503,
         });

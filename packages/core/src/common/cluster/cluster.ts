@@ -65,6 +65,16 @@ export class Cluster {
   readonly autoRefreshPaused = observable.box(false);
 
   /**
+   * Set while the automatic attempts wait for their backoff after an
+   * authentication failure, and cleared when the next attempt starts, or when
+   * the tracking is reset by a reconnect or a disconnect. The proxy refuses
+   * kube api requests while it is set: an exec credential plugin would run
+   * again for every request, and a request already handed to the cluster proxy
+   * waits in its queue and runs the plugin after the previous one timed out.
+   */
+  readonly authBackoff = observable.box(false);
+
+  /**
    * Does user have admin like access
    */
   readonly isAdmin = observable.box(false);
